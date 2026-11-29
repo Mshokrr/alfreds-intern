@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from .core import Intern, LLMError
 
+
 def _find_frontend() -> Path:
     """Locally the package sits in src/, two levels below the project root. When it's
     installed as a package (as on Vercel), fall back to the working directory."""
@@ -49,6 +50,27 @@ class ChatResponse(BaseModel):
     tools_used: list[str] = []  # names of the tools the intern called for this reply
 
 
+class CompareRequest(BaseModel):
+    texts: list[str]
+
+
+class SearchRequest(BaseModel):
+    query: str
+    candidates: list[str]
+
+
+def _embedder():
+    """Imported lazily, so the model only loads when someone actually uses embeddings."""
+    try:
+        from .embeddings import EmbeddingsUnavailable, get_embedder
+    except ImportError:
+        raise HTTPException(status_code=503, detail="Embeddings aren't installed. Run: uv sync")
+    try:
+        return get_embedder()
+    except EmbeddingsUnavailable as err:
+        raise HTTPException(status_code=503, detail=str(err))
+
+
 @lru_cache
 def get_intern() -> Intern:
     return Intern()  # created on first request, then reused
@@ -57,6 +79,33 @@ def get_intern() -> Intern:
 @app.get("/", include_in_schema=False)
 def index() -> FileResponse:
     return FileResponse(FRONTEND_DIR / "index.html")
+
+
+@app.post("/api/embeddings/compare", tags=["embeddings playground"])
+def embeddings_compare(request: CompareRequest) -> dict:
+    """Cosine similarity of every pair of texts (1.0 = same meaning)."""
+    if len(request.texts) < 2:
+        raise HTTPException(status_code=422, detail="Give at least two texts.")
+    embedder = _embedder()  # first: it reports a missing install cleanly
+    from .embeddings import similarity_matrix
+
+    m = similarity_matrix(request.texts, embedder)
+    pairs = [
+        {"a": request.texts[i], "b": request.texts[j], "similarity": round(float(m[i, j]), 3)}
+        for i in range(len(request.texts)) for j in range(i + 1, len(request.texts))
+    ]
+    return {"model": embedder.model_name, "pairs": sorted(pairs, key=lambda p: -p["similarity"])}
+
+
+@app.post("/api/embeddings/search", tags=["embeddings playground"])
+def embeddings_search(request: SearchRequest) -> dict:
+    """Rank candidate texts by how close their meaning is to the query."""
+    embedder = _embedder()  # first: it reports a missing install cleanly
+    from .embeddings import search
+
+    ranked = search(request.query, request.candidates, embedder)
+    return {"model": embedder.model_name, "query": request.query,
+            "results": [{"text": t, "score": round(s, 3)} for s, t in ranked]}
 
 
 @app.get("/favicon.ico", include_in_schema=False)

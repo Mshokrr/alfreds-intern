@@ -4,3 +4,7 @@ __pycache__/
 .env
 .DS_Store
 *.db
+
+# RAG - Embedding: your notes stay out of git (the folder itself is kept via .gitkeep)
+.alfred-notes/*
+!.alfred-notes/.gitkeep

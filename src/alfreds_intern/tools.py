@@ -5,52 +5,23 @@ parameters, and when it decides a tool would help, it asks us to call it. We run
 function and send the result back as text (JSON). The descriptions are prompts:
 they decide when, and how well, the model uses each tool.
 
-Data lives in SQLite: one file, no server.
+Data lives in the database from db.py: SQLite locally, or Postgres (Neon) if DATABASE_URL is set.
 """
 
+import importlib.util
 import json
 import os
-import sqlite3
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS flashcards (
-    id INTEGER PRIMARY KEY,
-    front TEXT NOT NULL,
-    back TEXT NOT NULL,
-    topic TEXT NOT NULL,
-    created_at TEXT DEFAULT CURRENT_TIMESTAMP
-);
-CREATE TABLE IF NOT EXISTS quiz_results (
-    id INTEGER PRIMARY KEY,
-    topic TEXT NOT NULL,
-    correct INTEGER NOT NULL,
-    created_at TEXT DEFAULT CURRENT_TIMESTAMP
-);
-"""
+from .db import connect, sqlite_path
 
 
 def db_path() -> str:
-    if os.getenv("ALFRED_DB"):
-        return os.environ["ALFRED_DB"]
-    if os.getenv("VERCEL"):
-        return "/tmp/alfred.db"  # Vercel's disk is read-only except /tmp, which gets wiped
-    return "alfred.db"
-
-
-@contextmanager
-def _db() -> Iterator[sqlite3.Connection]:
-    conn = sqlite3.connect(db_path())
-    conn.row_factory = sqlite3.Row
-    try:
-        conn.executescript(SCHEMA)  # creates the tables the first time
-        yield conn
-        conn.commit()
-    finally:
-        conn.close()
+    """Kept for older imports; see db.py."""
+    return sqlite_path()
 
 
 def _topic(topic: str) -> str:
@@ -60,17 +31,17 @@ def _topic(topic: str) -> str:
 # --- the tools: ordinary functions that return JSON-friendly dicts ---------------------
 
 def save_flashcard(front: str, back: str, topic: str) -> dict:
-    with _db() as db:
-        cur = db.execute(
-            "INSERT INTO flashcards (front, back, topic) VALUES (?, ?, ?)",
+    with connect() as db:
+        row = db.execute(
+            "INSERT INTO flashcards (front, back, topic) VALUES (?, ?, ?) RETURNING id",
             (front.strip(), back.strip(), _topic(topic)),
-        )
-    return {"saved": True, "id": cur.lastrowid, "topic": _topic(topic)}
+        ).fetchone()
+    return {"saved": True, "id": row["id"], "topic": _topic(topic)}
 
 
 def list_flashcards(topic: str | None = None, limit: int = 20) -> dict:
     limit = max(1, min(int(limit), 50))
-    with _db() as db:
+    with connect() as db:
         if topic:
             rows = db.execute(
                 "SELECT id, front, back, topic FROM flashcards WHERE topic = ? ORDER BY id DESC LIMIT ?",
@@ -84,23 +55,23 @@ def list_flashcards(topic: str | None = None, limit: int = 20) -> dict:
 
 
 def record_quiz_result(topic: str, correct: bool) -> dict:
-    with _db() as db:
+    with connect() as db:
         db.execute("INSERT INTO quiz_results (topic, correct) VALUES (?, ?)", (_topic(topic), int(bool(correct))))
         row = db.execute(
-            "SELECT COUNT(*) AS attempts, SUM(correct) AS right FROM quiz_results WHERE topic = ?",
+            "SELECT COUNT(*) AS attempts, SUM(correct) AS n_right FROM quiz_results WHERE topic = ?",
             (_topic(topic),),
         ).fetchone()
     return {
         "recorded": True,
         "topic": _topic(topic),
         "attempts": row["attempts"],
-        "accuracy": round(row["right"] / row["attempts"], 2),
+        "accuracy": round(row["n_right"] / row["attempts"], 2),
     }
 
 
 def get_weak_topics(limit: int = 3) -> dict:
     limit = max(1, min(int(limit), 10))
-    with _db() as db:
+    with connect() as db:
         rows = db.execute(
             """SELECT topic, COUNT(*) AS attempts, SUM(correct) AS correct,
                       ROUND(1.0 * SUM(correct) / COUNT(*), 2) AS accuracy
@@ -110,7 +81,37 @@ def get_weak_topics(limit: int = 3) -> dict:
         ).fetchall()
     if not rows:
         return {"topics": [], "note": "No quiz results recorded yet."}
-    return {"topics": [dict(r) for r in rows]}
+    # Postgres returns ROUND() as a Decimal, which JSON can't encode: convert to float.
+    return {"topics": [{**dict(r), "accuracy": float(r["accuracy"])} for r in rows]}
+
+
+def search_my_notes(query: str, k: int = 5) -> dict:
+    """RAG: the green part of the diagram. Embed the query, return the closest note chunks."""
+    from .embeddings import get_embedder
+    from .rag import search_notes, status
+
+    if status()["chunks"] == 0:  # check before loading the embedding model
+        return {"results": [], "note": "The notes index is empty. The learner can add notes to .alfred-notes/ and run: alfred-index build"}
+    hits = search_notes(query, get_embedder(), max(1, min(int(k), 8)))
+    return {
+        "results": [
+            {
+                "source": Path(h.path).name + (f" > {h.heading}" if h.heading else ""),
+                "score": round(h.score, 2),
+                "text": h.text,
+            }
+            for h in hits
+        ]
+    }
+
+
+# RAG needs fastembed + numpy. If they're missing (or ALFRED_RAG=off), the tool isn't
+# offered at all, so the model never tries to call it.
+RAG_AVAILABLE = (
+    importlib.util.find_spec("fastembed") is not None
+    and importlib.util.find_spec("numpy") is not None
+    and os.getenv("ALFRED_RAG", "on").strip().lower() not in {"off", "false", "0", "no"}
+)
 
 
 # --- how the model sees them -------------------------------------------------------------
@@ -192,6 +193,24 @@ TOOLS: dict[str, Tool] = {
         ),
     ]
 }
+
+if RAG_AVAILABLE:
+    TOOLS["search_notes"] = Tool(
+        "search_notes",
+        "Search the learner's own study notes by meaning (not by keywords). Use it whenever a "
+        "question might be covered by their notes, when they mention 'my notes', or before quizzing "
+        "them on a topic they've written about. Results include the source file and section and a "
+        "relevance score; low scores (below about 0.5) usually mean nothing relevant was found.",
+        {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "What to look for, phrased as a question or topic."},
+                "k": {"type": "integer", "description": "How many chunks to return, 1 to 8. Default 5."},
+            },
+            "required": ["query"],
+        },
+        search_my_notes,
+    )
 
 TOOL_SPECS = [t.spec() for t in TOOLS.values()]
 

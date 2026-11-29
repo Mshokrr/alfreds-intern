@@ -10,10 +10,15 @@ dependencies = [
     "fastapi",
     "uvicorn[standard]",
     "python-dotenv",
+    "psycopg[binary]",  # Postgres (Neon) when DATABASE_URL is set
+    "fastembed",        # local embedding model for RAG (also runs on Vercel)
+    "numpy",
 ]
 
 [project.scripts]
 alfred = "alfreds_intern.cli:main"
+alfred-embed = "alfreds_intern.embed_cli:main"
+alfred-index = "alfreds_intern.index_cli:main"
 
 [tool.vercel]
 entrypoint = "src.alfreds_intern.api:app"
