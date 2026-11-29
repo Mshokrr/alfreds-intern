@@ -11,6 +11,7 @@ alfreds-intern/
 │   ├── config.py    # settings from .env
 │   ├── prompts.py   # system prompt / personality  <- make it yours
 │   ├── core.py      # the brain: all LLM logic lives here
+│   ├── providers.py # one adapter per API style (Anthropic, OpenAI-compatible)
 │   ├── cli.py       # terminal interface
 │   └── api.py       # FastAPI interface (also serves the frontend)
 └── frontend/
@@ -22,7 +23,7 @@ The rule: **all AI logic goes in `core.py`**. The CLI, API and frontend stay thi
 ## Setup
 
 ```bash
-cp .env.example .env          # then put your Anthropic API key in .env
+cp .env.example .env          # pick ALFRED_PROVIDER and add that provider's key
 uv sync                       # or: python -m venv .venv && source .venv/bin/activate && pip install -e .
 ```
 

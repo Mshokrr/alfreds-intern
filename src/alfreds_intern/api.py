@@ -8,16 +8,17 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-import anthropic
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .core import Intern
+from .core import Intern, LLMError
 
-FRONTEND = Path(__file__).resolve().parents[2] / "frontend" / "index.html"
+FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
 
 app = FastAPI(title="Alfred's Intern")
+app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")  # e.g. /static/alfred.jpg
 
 
 class Message(BaseModel):
@@ -42,7 +43,7 @@ def get_intern() -> Intern:
 
 @app.get("/", include_in_schema=False)
 def index() -> FileResponse:
-    return FileResponse(FRONTEND)
+    return FileResponse(FRONTEND_DIR / "index.html")
 
 
 @app.post("/api/chat", response_model=ChatResponse)
@@ -51,10 +52,8 @@ def chat(request: ChatRequest) -> ChatResponse:
     # so the blocking SDK call doesn't freeze the server.
     try:
         reply = get_intern().reply([m.model_dump() for m in request.messages])
-    except RuntimeError as err:
-        raise HTTPException(status_code=500, detail=str(err))
-    except anthropic.APIError as err:
-        raise HTTPException(status_code=502, detail=f"LLM API error: {err}")
+    except LLMError as err:
+        raise HTTPException(status_code=502, detail=f"LLM error: {err}")
     return ChatResponse(
         reply=reply.text,
         input_tokens=reply.input_tokens,
