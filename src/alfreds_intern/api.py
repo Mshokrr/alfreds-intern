@@ -15,7 +15,16 @@ from pydantic import BaseModel
 
 from .core import Intern, LLMError
 
-FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
+def _find_frontend() -> Path:
+    """Locally the package sits in src/, two levels below the project root. When it's
+    installed as a package (as on Vercel), fall back to the working directory."""
+    for root in (Path(__file__).resolve().parents[2], Path.cwd()):
+        if (root / "frontend" / "index.html").exists():
+            return root / "frontend"
+    raise RuntimeError("Can't find the frontend/ folder")
+
+
+FRONTEND_DIR = _find_frontend()
 
 app = FastAPI(title="Alfred's Intern")
 app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")  # e.g. /static/alfred.jpg
@@ -44,6 +53,12 @@ def get_intern() -> Intern:
 @app.get("/", include_in_schema=False)
 def index() -> FileResponse:
     return FileResponse(FRONTEND_DIR / "index.html")
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon() -> FileResponse:
+    # Browsers also ask for /favicon.ico on their own, whatever the page says.
+    return FileResponse(FRONTEND_DIR / "favicon.png")
 
 
 @app.post("/api/chat", response_model=ChatResponse)

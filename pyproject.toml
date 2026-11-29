@@ -15,6 +15,9 @@ dependencies = [
 [project.scripts]
 alfred = "alfreds_intern.cli:main"
 
+[tool.vercel]
+entrypoint = "src.alfreds_intern.api:app"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
