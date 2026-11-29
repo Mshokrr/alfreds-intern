@@ -37,12 +37,16 @@ class Message(BaseModel):
 
 class ChatRequest(BaseModel):
     messages: list[Message]
+    summary: str | None = None  # the running summary the client got last time
 
 
 class ChatResponse(BaseModel):
     reply: str
     input_tokens: int
     output_tokens: int
+    summary: str | None  # store this and send it back next time
+    dropped: int         # drop this many of your oldest messages
+    tools_used: list[str] = []  # names of the tools the intern called for this reply
 
 
 @lru_cache
@@ -66,11 +70,14 @@ def chat(request: ChatRequest) -> ChatResponse:
     # A plain `def` (not async): FastAPI runs it in a thread pool,
     # so the blocking SDK call doesn't freeze the server.
     try:
-        reply = get_intern().reply([m.model_dump() for m in request.messages])
+        turn = get_intern().reply([m.model_dump() for m in request.messages], request.summary)
     except LLMError as err:
         raise HTTPException(status_code=502, detail=f"LLM error: {err}")
     return ChatResponse(
-        reply=reply.text,
-        input_tokens=reply.input_tokens,
-        output_tokens=reply.output_tokens,
+        reply=turn.reply.text,
+        input_tokens=turn.reply.input_tokens,
+        output_tokens=turn.reply.output_tokens,
+        summary=turn.summary,
+        dropped=turn.dropped,
+        tools_used=[use.name for use in turn.tools_used],
     )

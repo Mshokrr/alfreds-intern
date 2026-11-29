@@ -67,6 +67,10 @@ class Settings:
     model: str | None
     max_tokens: int
     needs_key: bool
+    history_max: int   # summarize once the history has more messages than this
+    history_keep: int  # ...keeping this many recent messages word for word
+    tools_enabled: bool  # turn off for models without tool support
+    max_steps: int       # most tool rounds per reply, so a confused model can't loop forever
 
     @property
     def has_key(self) -> bool:
@@ -87,6 +91,10 @@ def load_settings() -> Settings:
         model=_real(os.getenv("ALFRED_MODEL")) or preset["model"],
         max_tokens=int(os.getenv("ALFRED_MAX_TOKENS", "2048")),
         needs_key=key_env is not None,
+        history_max=int(os.getenv("ALFRED_HISTORY_MAX", "20")),
+        history_keep=int(os.getenv("ALFRED_HISTORY_KEEP", "6")),
+        tools_enabled=os.getenv("ALFRED_TOOLS", "on").strip().lower() not in {"off", "false", "0", "no"},
+        max_steps=int(os.getenv("ALFRED_MAX_STEPS", "5")),
     )
 
 
