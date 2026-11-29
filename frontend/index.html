@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Alfred's Intern</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; }
+    #log { display: flex; flex-direction: column; gap: .75rem; margin-bottom: 1rem; }
+    .msg { padding: .6rem .8rem; border-radius: 8px; white-space: pre-wrap; line-height: 1.45; }
+    .user { background: #e8f0fe; align-self: flex-end; }
+    .assistant { background: #f1f3f4; }
+    .meta { font-size: .75rem; color: #777; }
+    form { display: flex; gap: .5rem; }
+    input { flex: 1; padding: .6rem; font-size: 1rem; }
+    button { padding: .6rem 1rem; font-size: 1rem; }
+  </style>
+</head>
+<body>
+  <h1>Alfred's Intern</h1>
+  <div id="log"></div>
+  <form id="form">
+    <input id="input" placeholder="Ask me anything about networking or Kubernetes..." autocomplete="off" autofocus>
+    <button>Send</button>
+  </form>
+
+  <script>
+    // The browser holds the conversation and sends all of it every time,
+    // exactly like the CLI's history list.
+    const messages = [];
+    const log = document.getElementById("log");
+    const form = document.getElementById("form");
+    const input = document.getElementById("input");
+
+    function show(role, text, meta) {
+      const div = document.createElement("div");
+      div.className = "msg " + role;
+      div.textContent = text;
+      if (meta) {
+        const m = document.createElement("div");
+        m.className = "meta";
+        m.textContent = meta;
+        div.appendChild(m);
+      }
+      log.appendChild(div);
+      div.scrollIntoView();
+    }
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = "";
+      messages.push({ role: "user", content: text });
+      show("user", text);
+
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        messages.pop();  // drop the failed turn so history stays valid
+        show("assistant", "Error: " + data.detail);
+        return;
+      }
+      messages.push({ role: "assistant", content: data.reply });
+      show("assistant", data.reply, `tokens in: ${data.input_tokens} | out: ${data.output_tokens}`);
+    });
+  </script>
+</body>
+</html>
